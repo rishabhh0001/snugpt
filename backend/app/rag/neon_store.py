@@ -61,9 +61,11 @@ def initialize():
 
 
 def ingest(docs):
+    inserted = 0
     unique = {}
     for doc in docs:
         identity = {k: v for k, v in doc.metadata.items() if k != "last_checked"}
+        identity.pop("category", None)  # Classification can change independently of chunk identity.
         key = json.dumps([EMBEDDING_VERSION, identity, doc.page_content], sort_keys=True, default=str)
         unique[hashlib.sha256(key.encode()).hexdigest()] = doc
     with closing(connect()) as db, db, db.cursor() as cur:
@@ -72,6 +74,7 @@ def ingest(docs):
             unique.pop(key)
     items = list(unique.items())
     def write_batch(batch):
+        nonlocal inserted
         try:
             vectors = embed([doc.page_content for _, doc in batch], "passage")
         except RejectedEmbedding:
@@ -82,13 +85,16 @@ def ingest(docs):
         rows = [(key, doc.page_content, Json({**doc.metadata, "embedding_version": EMBEDDING_VERSION}), str(vector))
                 for (key, doc), vector in zip(batch, vectors, strict=True)]
         with closing(connect()) as db, db, db.cursor() as cur:
-            execute_values(cur, "INSERT INTO snugpt_chunks VALUES %s ON CONFLICT (id) DO NOTHING",
+            execute_values(cur, "INSERT INTO snugpt_chunks (id, content, metadata, embedding) VALUES %s ON CONFLICT (id) DO NOTHING",
                            rows, template="(%s,%s,%s,%s::halfvec)")
+            written = cur.rowcount
+        inserted += written
         return 0
 
     rejected = sum(write_batch(items[offset:offset + 32]) for offset in range(0, len(items), 32))
     if rejected:
         raise RejectedEmbedding(f"NVIDIA rejected {rejected} individual chunks. Other chunks were stored.")
+    return inserted
 
 
 def search(query, k):

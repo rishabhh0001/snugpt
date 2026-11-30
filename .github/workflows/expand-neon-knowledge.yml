@@ -1,5 +1,7 @@
 name: Expand Neon knowledge base
 on:
+  push:
+    branches: [operations/expand-neon]
   workflow_dispatch:
     inputs:
       limit:
@@ -21,25 +23,36 @@ jobs:
     timeout-minutes: 180
     environment: production
     env:
-      DATABASE_URL: ${{ secrets.DATABASE_URL }}
-      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
       VECTOR_BACKEND: neon
-      CRAWL_LIMIT: ${{ inputs.limit }}
+      CRAWL_LIMIT: ${{ inputs.limit || '200' }}
       DRY_RUN: ${{ inputs.dry_run }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install -r requirements.txt requests pypdf langchain-text-splitters
+      - run: pip install requests pypdf langchain-text-splitters langchain-core pydantic-settings python-dotenv psycopg2-binary httpx beautifulsoup4 playwright
+      - run: python -m playwright install --with-deps chromium
       - name: Validate credentials and ingest
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
         shell: bash
         run: |
           set -euo pipefail
           if [[ "$DRY_RUN" == "true" ]]; then
             python backend/scripts/expand_neon_knowledge.py --limit "$CRAWL_LIMIT" --dry-run
           else
-            test -n "$DATABASE_URL" || { echo "Missing DATABASE_URL secret"; exit 1; }
-            test -n "$NVIDIA_API_KEY" || { echo "Missing NVIDIA_API_KEY secret"; exit 1; }
+            if [[ -z "$DATABASE_URL" || -z "$NVIDIA_API_KEY" ]]; then
+              echo "::error::Production database or embedding credential unavailable to Actions. Running extraction only."
+              python backend/scripts/expand_neon_knowledge.py --limit "$CRAWL_LIMIT" --dry-run --export corpus.jsonl
+              exit 1
+            fi
             python backend/scripts/expand_neon_knowledge.py --limit "$CRAWL_LIMIT"
           fi
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('corpus.jsonl') != ''
+        with:
+          name: public-campus-chunks
+          path: corpus.jsonl
+          retention-days: 7
