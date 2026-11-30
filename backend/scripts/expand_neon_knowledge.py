@@ -55,6 +55,8 @@ def normalize(url):
         return None
     if p.scheme != "https" or p.hostname not in HOSTS or p.username or p.password or port:
         return None
+    if "@" in p.path or p.path.lower().startswith(("/cdn-cgi/", "/processwire/")):
+        return None
     if any(x in p.path.lower() for x in ("login", "logout", "signin", "register", "student-record", "calculator", "/archive", "/admin", "/events")):
         return None
     if p.path.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".svg", ".zip", ".mp4", ".css", ".js", ".woff2", ".xlsx")):
@@ -105,6 +107,7 @@ def main():
     robots = {}
     queue = deque(SEEDS)
     seen = set()
+    queued = set(SEEDS)
     splitter = RecursiveCharacterTextSplitter(chunk_size=750, chunk_overlap=100)
     saved = failed = skipped = inserted = extracted = 0
     def allowed(url):
@@ -126,6 +129,7 @@ def main():
         return robots[root].can_fetch(AGENT, url)
     while queue and len(seen) < args.limit:
         url = normalize(queue.popleft())
+        queued.discard(url)
         if not url or url in seen:
             continue
         seen.add(url)
@@ -137,7 +141,10 @@ def main():
             time.sleep(1)
             with session.get(url, timeout=(10, 40), stream=True, allow_redirects=False) as response:
                 if response.is_redirect:
-                    queue.appendleft(urljoin(url, response.headers.get("Location", "")))
+                    target = normalize(urljoin(url, response.headers.get("Location", "")))
+                    if target and target not in seen and target not in queued:
+                        queue.appendleft(target)
+                        queued.add(target)
                     continue
                 response.raise_for_status()
                 mime = response.headers.get("Content-Type", "").lower()
@@ -177,8 +184,9 @@ def main():
                         browser.close()
                 for link in soup.find_all("a", href=True):
                     target = normalize(urljoin(url, link["href"]))
-                    if target and target not in seen:
+                    if target and target not in seen and target not in queued:
                         queue.append(target)
+                        queued.add(target)
                 title = soup.title.get_text(" ", strip=True) if soup.title else url
                 for tag in soup(["script", "style", "nav", "footer", "header", "form", "noscript", "aside"]):
                     tag.decompose()
@@ -213,7 +221,9 @@ def main():
                 print(f"{len(seen)} visited; {saved} chunks processed; {url}", flush=True)
         except Exception as exc:
             failed += 1
-            print(f"Failed: {url} ({type(exc).__name__})", flush=True)
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            reason = f"HTTP {status}" if status is not None else type(exc).__name__
+            print(f"Failed: {url} ({reason})", flush=True)
     print(f"Visited={len(seen)} chunks_processed={saved} skipped={skipped} failed={failed} pending={len(queue)} dry_run={args.dry_run}")
     if not args.dry_run:
         print(f"records_after={record_count()} inserts_from_completed_sources={inserted}", flush=True)
