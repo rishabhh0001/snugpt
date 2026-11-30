@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUpRight, BookOpen, BriefcaseBusiness, GraduationCap, Landmark, MapPin, Menu, SquarePen, Wifi } from "lucide-react";
-import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
+import { ArrowDown, ArrowUpRight, Menu, SquarePen } from "lucide-react";
+import { motion, AnimatePresence } from "framer-motion";
 import MessageBubble, { MessageProps } from "./MessageBubble";
 import { useConversations } from "./useConversations";
 import { ChatTools } from "./ChatTools";
@@ -13,10 +13,7 @@ import { useSession } from "next-auth/react";
 import { campusTopics } from "@/lib/campusTopics";
 
 
-const topicIcons = [BookOpen, GraduationCap, Landmark, MapPin, BriefcaseBusiness, Wifi];
-
 export default function ChatInterface({ initialDraft = "" }: { initialDraft?: string }) {
-  const reduceMotion = useReducedMotion();
   const { conversations, activeId, activeConversation, setActiveId, createNew, updateMessages, deleteConversation } =
     useConversations();
 
@@ -487,7 +484,7 @@ export default function ChatInterface({ initialDraft = "" }: { initialDraft?: st
               {messages.length === 0 ? (
                 <motion.div
                   key="empty"
-                  initial={reduceMotion ? false : { opacity: 0, y: 12 }}
+                  initial={{ opacity: 0, y: 16 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0 }}
                   className="mx-auto max-w-3xl py-8 sm:py-14"
@@ -498,23 +495,19 @@ export default function ChatInterface({ initialDraft = "" }: { initialDraft?: st
                   <p className="mt-3 max-w-xl text-sm leading-6 text-color-muted">
                     Ask about a campus rule or find the right document. Include your program and cohort if they affect the answer.
                   </p>
-                  <ul className="mt-7 grid gap-2 sm:grid-cols-2 sm:gap-3">
-                    {campusTopics.map((topic, index) => {
-                      const Icon = topicIcons[index] ?? BookOpen;
-                      return (
-                      <li key={topic.name} className="campus-enter">
+                  <ul className="mt-7 grid border-t border-color-border sm:grid-cols-2 sm:gap-x-5">
+                    {campusTopics.map(topic => (
+                      <li key={topic.name} className="border-b border-color-border">
                         <button type="button" disabled={isLoading} onClick={() => handleSendMessage({ input: topic.question, webSearch: webSearchActive })}
-                          className="group flex h-full w-full items-center gap-3 rounded-xl border border-color-border bg-color-surface p-3 text-left transition-colors hover:border-amber-500/40 focus-visible:outline-amber-400 sm:p-4">
-                          <Icon aria-hidden="true" strokeWidth={1.65} className="size-5 shrink-0 text-amber-400" />
-                          <span className="min-w-0 flex-1">
+                          className="group flex w-full items-center justify-between gap-3 py-3 text-left hover:bg-color-surface-hover sm:py-4">
+                          <span>
                             <span className="block text-sm font-semibold">{topic.name}</span>
                             <span className="mt-0.5 block text-xs text-color-muted">{topic.detail}</span>
                           </span>
-                          <ArrowUpRight className="campus-arrow size-4 shrink-0 text-color-muted group-hover:text-color-text" aria-hidden="true" />
+                          <ArrowUpRight className="size-4 shrink-0 text-color-muted group-hover:text-color-text" aria-hidden="true" />
                         </button>
                       </li>
-                      );
-                    })}
+                    ))}
                   </ul>
                 </motion.div>
               ) : (
