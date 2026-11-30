@@ -1,0 +1,45 @@
+name: Expand Neon knowledge base
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: Maximum URLs to visit
+        default: '1000'
+        required: true
+      dry_run:
+        description: Crawl without writing to Neon
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: neon-knowledge-ingestion
+  cancel-in-progress: false
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    environment: production
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+      VECTOR_BACKEND: neon
+      CRAWL_LIMIT: ${{ inputs.limit }}
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt requests pypdf langchain-text-splitters
+      - name: Validate credentials and ingest
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$DRY_RUN" == "true" ]]; then
+            python backend/scripts/expand_neon_knowledge.py --limit "$CRAWL_LIMIT" --dry-run
+          else
+            test -n "$DATABASE_URL" || { echo "Missing DATABASE_URL secret"; exit 1; }
+            test -n "$NVIDIA_API_KEY" || { echo "Missing NVIDIA_API_KEY secret"; exit 1; }
+            python backend/scripts/expand_neon_knowledge.py --limit "$CRAWL_LIMIT"
+          fi
