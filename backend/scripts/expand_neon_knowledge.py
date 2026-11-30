@@ -62,6 +62,28 @@ def normalize(url):
     query = p.query if p.hostname == "wiki.snu.edu.in" and p.query.startswith("title=") and "&" not in p.query else ""
     return urlunsplit((p.scheme, p.netloc, p.path or "/", query, ""))
 
+def baseline():
+    from app.rag.neon_store import connect, EMBEDDING_VERSION
+    with closing(connect()) as db, db.cursor() as cur:
+        cur.execute("SELECT count(*) FROM snugpt_chunks")
+        before = cur.fetchone()[0]
+        cur.execute("""SELECT encode(sha256(convert_to(
+            btrim(regexp_replace(content, '[[:space:]]+', ' ', 'g')), 'UTF8')), 'hex')
+            FROM snugpt_chunks WHERE metadata->>'embedding_version' = %s""", (EMBEDDING_VERSION,))
+        return before, {row[0] for row in cur}
+
+
+def record_count():
+    from app.rag.neon_store import connect
+    with closing(connect()) as db, db.cursor() as cur:
+        cur.execute("SELECT count(*) FROM snugpt_chunks")
+        return cur.fetchone()[0]
+
+
+def fingerprint(text):
+    return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--limit", type=int, default=1000)
@@ -70,24 +92,21 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.limit <= 10000:
         parser.error("limit must be between 1 and 10000")
-    def count():
-        with closing(connect()) as db, db.cursor() as cursor:
-            cursor.execute("SELECT count(*) FROM snugpt_chunks")
-            return cursor.fetchone()[0]
-
+    hashes = set()
     if not args.dry_run:
-        from app.rag.neon_store import initialize, ingest, connect
+        from app.rag.neon_store import initialize, ingest
         initialize()
-        print(f"records_before={count()}", flush=True)
+        before, hashes = baseline()
+        print(f"records_before={before}", flush=True)
     if args.export:
         args.export.touch(exist_ok=False)
     session = requests.Session()
     session.headers["User-Agent"] = AGENT
     robots = {}
     queue = deque(SEEDS)
-    seen, hashes = set(), set()
+    seen = set()
     splitter = RecursiveCharacterTextSplitter(chunk_size=750, chunk_overlap=100)
-    saved = failed = skipped = inserted = 0
+    saved = failed = skipped = inserted = extracted = 0
     def allowed(url):
         p = urlsplit(url)
         root = f"{p.scheme}://{p.netloc}"
@@ -166,11 +185,12 @@ def main():
                 body = (soup.find("main") or soup.find("article") or soup.body or soup).get_text("\n", strip=True)
                 if len(body) >= 100 and not re.search(r"sign in|log in|single sign.on|access denied", title, re.I):
                     docs.append(Document(page_content=body, metadata={**meta, "title": title}))
+            extracted += len(docs)
             chunks = []
             page_hashes = set()
             for doc in splitter.split_documents(docs):
                 doc.page_content = doc.page_content.replace("\x00", "").strip()
-                key = hashlib.sha256(" ".join(doc.page_content.split()).encode()).hexdigest()
+                key = fingerprint(doc.page_content)
                 if key not in hashes and key not in page_hashes and len(doc.page_content.strip()) >= 50:
                     page_hashes.add(key)
                     subject = (title + " " + urlsplit(url).path).lower()
@@ -196,7 +216,7 @@ def main():
             print(f"Failed: {url} ({type(exc).__name__})", flush=True)
     print(f"Visited={len(seen)} chunks_processed={saved} skipped={skipped} failed={failed} pending={len(queue)} dry_run={args.dry_run}")
     if not args.dry_run:
-        print(f"records_after={count()} inserts_from_completed_sources={inserted}", flush=True)
+        print(f"records_after={record_count()} inserts_from_completed_sources={inserted}", flush=True)
         from app.rag.neon_store import search
         probes = [
             ("What is the course title for ECE103?", "digital electronics", "snu.edu.in"),
@@ -215,7 +235,7 @@ def main():
             if not matched:
                 print(f"retrieval_miss question={question}")
                 failed += 1
-    if failed or not saved:
+    if failed or not extracted:
         sys.exit(1)
 
 if __name__ == "__main__":
