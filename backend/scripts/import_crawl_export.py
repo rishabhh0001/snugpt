@@ -34,15 +34,27 @@ def main():
     sources = load_chunks(parser.parse_args().export)
     before, known = baseline()
     print(f"records_before={before}", flush=True)
+    total_rejected = 0
     try:
         for url, docs in sources.items():
             unique = {fingerprint(doc.page_content): doc for doc in docs}
             pending = [doc for key, doc in unique.items() if key not in known]
-            written = ingest(pending) if pending else 0
-            known.update(unique)
-            print(f"source={url} candidates={len(docs)} inserted={written}", flush=True)
+            rejected = set()
+
+            def record_rejection(doc):
+                key = fingerprint(doc.page_content)
+                rejected.add(key)
+                print(f"rejected_hash={key} page={doc.metadata.get('page')} source={url}", flush=True)
+
+            written = ingest(pending, on_rejected=record_rejection) if pending else 0
+            known.update(unique.keys() - rejected)
+            total_rejected += len(rejected)
+            print(f"source={url} candidates={len(docs)} inserted={written} rejected={len(rejected)}", flush=True)
     finally:
         print(f"records_after={record_count()}", flush=True)
+    print(f"processed_sources={len(sources)} rejected_chunks={total_rejected}", flush=True)
+    if total_rejected:
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

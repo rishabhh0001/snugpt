@@ -60,7 +60,7 @@ def initialize():
             embedding halfvec NOT NULL)""")
 
 
-def ingest(docs):
+def ingest(docs, *, on_rejected=None):
     inserted = 0
     unique = {}
     for doc in docs:
@@ -79,6 +79,9 @@ def ingest(docs):
             vectors = embed([doc.page_content for _, doc in batch], "passage")
         except RejectedEmbedding:
             if len(batch) == 1:
+                if on_rejected is not None:
+                    on_rejected(batch[0][1])
+                    return 0
                 return 1
             middle = len(batch) // 2
             return write_batch(batch[:middle]) + write_batch(batch[middle:])
