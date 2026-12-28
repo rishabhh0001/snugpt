@@ -41,7 +41,7 @@ def get_llm():
                 model=_chat_model_name(),
                 nvidia_api_key=api_key,
                 temperature=0.1,
-                max_tokens=4096,
+                max_tokens=2048,
                 model_kwargs={"chat_template_kwargs": {"enable_thinking": False}}
             )
     return _llm
@@ -292,6 +292,13 @@ async def generate_streaming_response(
     # Yield the message_id at the absolute start of the stream
     yield f'data: {{"type": "message_id", "id": "{log_id}"}}\n\n'
 
+    # Short conversational messages do not need retrieval or model inference.
+    if not web_search and not regenerate and re.fullmatch(r"(?:hi|hey|hello|hii+|good morning|good evening|good afternoon)[!?.\s]*", query.strip(), re.I):
+        yield f'data: {json.dumps({"type": "sources", "data": []})}\n\n'
+        yield f'data: {json.dumps({"type": "chunk", "text": "Hi! How can I help you with Shiv Nadar University today?"})}\n\n'
+        yield f'data: {json.dumps({"type": "done"})}\n\n'
+        return
+
     # ── Layer 2: Semantic Cache Check (Redis + GPTCache) ──────────────────────
     if not regenerate and settings.vector_backend != "neon":
         cached_response = search_cache(query)
@@ -307,6 +314,7 @@ async def generate_streaming_response(
             return
 
     try:
+        retrieval_failed = False
         try:
             retrieval_query = query
             if re.match(r"^\s*(?:and\b|what about\b|how about\b|does (?:that|it)\b|where is (?:that|it)\b)", query, re.I):
@@ -316,9 +324,10 @@ async def generate_streaming_response(
                     retrieval_query = f"{query}\nEarlier question: {prior[:450]}"
             if settings.vector_backend != "neon":
                 retrieval_query = preprocess_temporal_query(retrieval_query)
-            docs = await asyncio.to_thread(retrieve_documents, retrieval_query, k=8)
+            docs = await asyncio.wait_for(asyncio.to_thread(retrieve_documents, retrieval_query, k=8), timeout=8.0)
         except Exception as e:
-            logger.error("Retriever error: %s", e)
+            retrieval_failed = True
+            logger.error("Retriever error: %r", e)
             docs = []
 
         positive_docs = []
@@ -331,14 +340,14 @@ async def generate_streaming_response(
 
         if getattr(settings, "enable_reranking", False):
             try:
-                positive_docs = await rerank_documents(query, positive_docs, top_n=5)
+                positive_docs = await asyncio.wait_for(rerank_documents(query, positive_docs, top_n=5), timeout=3.0)
             except Exception as re_err:
                 logger.error("Reranking error: %s", re_err)
                 positive_docs = positive_docs[:5]
         else:
             positive_docs = positive_docs[:5]
 
-        if not positive_docs or (positive_docs and positive_docs[0].metadata.get("rerank_score", 1.0) < -1.0):
+        if not retrieval_failed and (not positive_docs or positive_docs[0].metadata.get("rerank_score", 1.0) < -1.0):
             logger.info("[Agentic RAG] Insufficient DB confidence or empty results. Automatically falling back to Web Search.")
             web_search = True
 
@@ -354,7 +363,10 @@ async def generate_streaming_response(
         web_results_data = []
         if web_search:
             logger.info("[WebSearch] Fetching live web results for: %s", query)
-            web_results_data = await _fetch_web_results(query, max_results=5)
+            try:
+                web_results_data = await asyncio.wait_for(_fetch_web_results(query, max_results=5), timeout=5.0)
+            except asyncio.TimeoutError:
+                logger.warning("Web search exceeded latency budget")
             if web_results_data:
                 context_str += "\n\n--- LIVE WEB SEARCH RESULTS ---\n"
                 context_str += "The following results were fetched live from the web to supplement the knowledge base:\n\n"
@@ -364,6 +376,11 @@ async def generate_streaming_response(
                     context_str += f"   {r['snippet']}\n\n"
             else:
                 context_str += "\n\n--- LIVE WEB SEARCH RESULTS ---\n(No web results could be retrieved at this time)"
+
+        if retrieval_failed and not web_results_data:
+            yield f'data: {json.dumps({"type": "sources", "data": []})}\n\n'
+            yield f'data: {json.dumps({"type": "chunk", "text": "The SNU knowledge base is temporarily slow. Please try again shortly so I can provide a verified answer."})}\n\n'
+            return
 
         web_results = ""
 
@@ -427,7 +444,7 @@ async def generate_streaming_response(
                 model=_chat_model_name(),
                 nvidia_api_key=api_key,
                 temperature=0.4,
-                max_tokens=4096,
+                max_tokens=2048,
                 model_kwargs={"chat_template_kwargs": {"enable_thinking": False}}
             )
         else:
@@ -441,12 +458,13 @@ async def generate_streaming_response(
 
         got_content = False
         full_response = ""
-        async for chunk in llm.astream(messages):
-            text = chunk.content
-            if text and isinstance(text, str):
-                got_content = True
-                full_response += text
-                yield f'data: {{"type": "chunk", "text": {json.dumps(text)}}}\n\n'
+        async with asyncio.timeout(30.0):
+            async for chunk in llm.astream(messages):
+                text = chunk.content
+                if text and isinstance(text, str):
+                    got_content = True
+                    full_response += text
+                    yield f'data: {{"type": "chunk", "text": {json.dumps(text)}}}\n\n'
 
         if not got_content:
             yield f'data: {{"type": "chunk", "text": "I could not generate a response. Please try again."}}\n\n'
