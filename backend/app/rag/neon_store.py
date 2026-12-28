@@ -21,8 +21,9 @@ class RejectedEmbedding(RuntimeError):
 
 
 def embed(texts, input_type):
-    with httpx.Client(timeout=30) as client:
-        for attempt in range(5):
+    attempts = 1 if input_type == "query" else 5
+    with httpx.Client(timeout=5.0 if input_type == "query" else 30.0) as client:
+        for attempt in range(attempts):
             response = client.post(
                 "https://integrate.api.nvidia.com/v1/embeddings",
                 headers={"Authorization": f"Bearer {settings.nvidia_api_key}"},
@@ -37,17 +38,17 @@ def embed(texts, input_type):
                 return vectors
             if response.status_code == 422:
                 raise RejectedEmbedding("NVIDIA rejected embedding input (HTTP 422)")
-            if response.status_code not in (429, 500, 502, 503, 504) or attempt == 4:
+            if response.status_code not in (429, 500, 502, 503, 504) or attempt == attempts - 1:
                 raise RuntimeError(f"NVIDIA embeddings HTTP {response.status_code}")
             time.sleep(2 ** attempt)
 
 
-def connect():
+def connect(*, interactive=False):
     dsn = re.sub(r"^postgresql\+(?:asyncpg|psycopg2)://", "postgresql://", settings.database_url or "")
     if not dsn.startswith(("postgresql://", "postgres://")):
         raise ValueError("Configure a PostgreSQL DATABASE_URL")
     try:
-        return psycopg2.connect(dsn, connect_timeout=10)
+        return psycopg2.connect(dsn, connect_timeout=3 if interactive else 10, **({"options": "-c statement_timeout=3000"} if interactive else {}))
     except psycopg2.Error:
         raise RuntimeError("Could not connect to the configured Neon database") from None
 
@@ -114,7 +115,7 @@ def search(query, k):
     )
     preferred = next((title for pattern, title in policy_sources if re.search(pattern, query_lower)), "")
     historical = bool(re.search(r"\b(archive|archived|2016|2024\s*[-–/]\s*(?:2025|25))\b", query_lower))
-    with closing(connect()) as db, db, db.cursor() as cur:
+    with closing(connect(interactive=True)) as db, db, db.cursor() as cur:
         cur.execute("""SELECT content, metadata FROM snugpt_chunks
             WHERE metadata->>'embedding_version' = %s
             ORDER BY (%s <> '' AND strpos(lower(content),lower(%s)) > 0) DESC,
